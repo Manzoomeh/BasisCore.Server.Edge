@@ -93,7 +93,12 @@ class TcpListener(IListener):
                 f'TCP Endpoint server started at {addr[0]}:{addr[1]}')
 
         async with self.__server:
-            await self.__server.serve_forever()
+            if self.shutdown_timeout is None:
+                await self.__server.serve_forever()
+            else:
+                # start_server already accepts connections. Cancelling serve_forever
+                # can close active clients on newer Python patch releases.
+                await self.__server.wait_closed()
 
     async def __handle_connection_async(
         self,
