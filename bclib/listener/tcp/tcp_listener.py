@@ -50,6 +50,25 @@ class TcpListener(IListener):
             self.__endpoint = Endpoint(endpoint_value)
         self.__server: asyncio.Server = None
 
+    @property
+    def listen_port(self) -> int:
+        return self.__endpoint.port
+
+    @property
+    def is_ready(self) -> bool:
+        return self.__server is not None and self.__server.is_serving()
+
+    async def drain_async(self):
+        # Python 3.13 waits for existing client transports after closing admission.
+        server = self.__server
+        if server is not None:
+            server.close()
+            try:
+                await server.wait_closed()
+            except asyncio.CancelledError:
+                server.abort_clients()
+                raise
+
     def initialize_task(self):
         """Schedule the server task on the event loop."""
         self.__event_loop.create_task(self.__server_task())

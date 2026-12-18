@@ -47,6 +47,7 @@ def test_each_member_handler_receives_its_own_member_context(app):
     @app.client_source_member_handler(app.equal("context.member.name", "first"))
     def first(context: ClientSourceMemberContext):
         context.key_field_name = "first_key"
+        context.extra = {"total": 3227, "from": 0}
         return {"member": context.member.name}
 
     @app.client_source_member_handler(app.equal("context.member.name", "second"))
@@ -60,6 +61,8 @@ def test_each_member_handler_receives_its_own_member_context(app):
         app, ClientSourceContext(cms, app, HttpMessage(cms))))
 
     first_src, second_src = payload["sources"]
+    assert first_src["options"]["extra"] == {"total": 3227, "from": 0}
+    assert "extra" not in second_src["options"]
     assert first_src["data"] == {"member": "first"}
     assert second_src["data"] == {"member": "second"}
     assert first_src["options"]["tableName"] == "demo.first"

@@ -47,6 +47,7 @@ import signal
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, Optional, Type
 
+from bclib.dispatcher.lifecycle import Lifecycle
 from bclib.cache import CacheFactory, CacheManager
 from bclib.context.context import Context
 from bclib.options.app_options import AppOptions
@@ -132,7 +133,9 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
         self.__event_loop = loop
         self.__cache_manager = CacheFactory.create(
             cache_options, self.__event_loop)
-        self.__shutdown_requested = False  # Flag for graceful shutdown
+        self.__shutdown_requested = False
+        self.__shutdown_event = asyncio.Event()
+        self.__lifecycle = Lifecycle(options, logger)
 
         self.name = self.__options.get('name')
 
@@ -525,6 +528,8 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
                             },
                             "data": dispatch_result
                         }
+                        if member_context.extra is not None:
+                            result["options"]["extra"] = member_context.extra
                         result_set.append(result)
                     ret_val = {
                         "setting": {
@@ -1001,7 +1006,14 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
 
         # Initialize all listeners (HTTP, Socket, Rabbit, etc.)
         for listener in self.__listeners:
+            if self.__lifecycle.timeout is not None and hasattr(listener, "shutdown_timeout"):
+                listener.shutdown_timeout = self.__lifecycle.timeout
             listener.initialize_task()
+        await self.__lifecycle.start(self.__listeners)
+
+    def request_shutdown(self) -> None:
+        """Request the same orderly stop as SIGTERM, also from a worker thread."""
+        self.__event_loop.call_soon_threadsafe(self.__shutdown_event.set)
 
     def listening(self):
         """Start listening for incoming requests
@@ -1014,9 +1026,6 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
             - Event loop is always closed on exit
         """
 
-        # Create shutdown event for graceful shutdown coordination
-        shutdown_event = asyncio.Event()
-
         def handle_shutdown(sig, frame):
             """Signal handler for graceful shutdown"""
             if not self.__shutdown_requested:
@@ -1024,7 +1033,7 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
                 self.__logger.info(
                     f"Received signal {sig}, initiating graceful shutdown...")
                 # Schedule shutdown on the event loop instead of stopping immediately
-                self.__event_loop.call_soon_threadsafe(shutdown_event.set)
+                self.request_shutdown()
 
         # Register signal handlers for graceful shutdown
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1032,11 +1041,13 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
 
         async def shutdown_waiter():
             """Wait for shutdown signal and perform graceful cleanup"""
-            await shutdown_event.wait()
+            await self.__shutdown_event.wait()
             self.__logger.info("Shutdown signal received, cleaning up...")
 
             try:
-                # 1. Stop hosted services first (graceful)
+                # Keep dependencies alive until in-flight handlers finish.
+                await self.__lifecycle.drain(self.__listeners)
+                # 1. Stop hosted services
                 self.__logger.info("Stopping hosted services...")
                 await self.__service_container.stop_hosted_services_async()
 
@@ -1059,6 +1070,8 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
                             "Listener close operations timed out")
                     except Exception as e:
                         self.__logger.error(f"Error closing listeners: {e}")
+
+                await self.__lifecycle.close()
 
                 # 3. Cancel all remaining tasks (except this one)
                 self.__logger.info("Cancelling remaining tasks...")
@@ -1104,7 +1117,7 @@ class Dispatcher(IDispatcher, IMessageHandler, IHostedService):
 
         except KeyboardInterrupt:
             self.__logger.info("Keyboard interrupt received, shutting down...")
-            shutdown_event.set()
+            self.__shutdown_event.set()
         finally:
             # Close event loop after shutdown is complete
             if not self.__event_loop.is_closed():

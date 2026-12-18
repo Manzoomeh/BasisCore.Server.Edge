@@ -27,3 +27,4 @@ class ClientSourceMemberContext(Context):
         self.status_field_name: str = None
         self.merge_type: MergeType = MergeType.REPLACE
         self.column_names: 'list[str]' = None
+        self.extra: dict | None = None
