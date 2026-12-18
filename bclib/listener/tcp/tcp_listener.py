@@ -49,6 +49,8 @@ class TcpListener(IListener):
         else:
             self.__endpoint = Endpoint(endpoint_value)
         self.__server: asyncio.Server = None
+        self.shutdown_timeout = None
+        self.__active: set[asyncio.Task] = set()
 
     @property
     def listen_port(self) -> int:
@@ -59,13 +61,17 @@ class TcpListener(IListener):
         return self.__server is not None and self.__server.is_serving()
 
     async def drain_async(self):
-        # Python 3.13 waits for existing client transports after closing admission.
         server = self.__server
         if server is not None:
             server.close()
             try:
+                # Transport closure alone does not guarantee handler completion.
+                if self.__active:
+                    await asyncio.wait(self.__active)
                 await server.wait_closed()
             except asyncio.CancelledError:
+                for task in self.__active:
+                    task.cancel()
                 server.abort_clients()
                 raise
 
@@ -95,6 +101,10 @@ class TcpListener(IListener):
         writer: asyncio.StreamWriter
     ):
         """Handle an incoming TCP connection and dispatch the message."""
+        if self.shutdown_timeout is not None:
+            task = asyncio.current_task()
+            self.__active.add(task)
+            task.add_done_callback(self.__active.discard)
         try:
             message = await TcpMessage.read_from_stream_async(reader, writer)
             if message:
@@ -107,7 +117,11 @@ class TcpListener(IListener):
                 if writer.can_write_eof():
                     writer.write_eof()
                 await writer.drain()
+            except Exception:
+                pass
+            finally:
                 writer.close()
+            try:
                 await writer.wait_closed()
             except Exception:
                 pass  # Best effort cleanup

@@ -85,6 +85,7 @@ def test_finish_inflight_request(protocol):
             listener = HttpListener(handler, MagicMock(), None, loop, endpoint)
         else:
             listener = TcpListener(handler, MagicMock(), loop, endpoint)
+        listener.shutdown_timeout = 3
         listener.initialize_task()
         while not listener.is_ready:
             await asyncio.sleep(.01)
