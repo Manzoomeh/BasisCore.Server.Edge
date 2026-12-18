@@ -49,6 +49,10 @@ class IDispatcher(PredicateHelper, ABC):
         """helper for run function in background thread"""
         pass
 
+    def request_shutdown(self) -> None:
+        """Request an orderly stop on the dispatcher's event loop."""
+        raise NotImplementedError
+
     @abstractmethod
     def listening(self):
         """Start listening to request for process"""

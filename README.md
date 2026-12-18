@@ -1150,6 +1150,37 @@ Version: `import bclib; bclib.__version__` (current **4.1.0**).
 
 ---
 
+## Optional lifecycle and client paging
+
+Both options are off unless explicitly enabled in `edge.from_options`.
+
+```python
+app = edge.from_options({
+    "tcp": "127.0.0.1:3000",
+    "healthCheck": {"enabled": True, "host": "127.0.0.1", "port": 9001},
+    "gracefulShutdown": {"enabled": True, "timeout": 140},
+})
+```
+
+- Health defaults to loopback on port 9001 when enabled. Use a separate free port
+  per process sharing a network namespace. A port conflict logs an error and
+  leaves the application running without its probe. For Kubernetes HTTP probes,
+  bind to the pod interface (e.g. `0.0.0.0`) and restrict access to the probe port.
+- `GET /live` checks the probe loop. `GET /ready` returns 503 while draining or
+  without ready listeners. It checks HTTP/TCP bindings and RabbitMQ connectivity.
+  Custom listeners can expose a boolean `is_ready` property. No database queries run.
+- A loopback-only `POST /drain` marks the instance unready until restart.
+  Keep this route out of proxies. Traffic stops at the listener on shutdown.
+- With graceful shutdown enabled, SIGTERM, Ctrl+C or `app.request_shutdown()`
+  during `app.listening()` allow current TCP and HTTP requests to finish before
+  hosted services stop. Custom `drain_async()` hooks share the same deadline
+  (default 140 seconds). RabbitMQ retains its existing shutdown behavior.
+  Allow additional time for pre-stop hooks and cleanup in the supervisor.
+
+For client paging, set `context.extra = {"total": 3227, "from": 0}` inside a
+client source member handler. Only that member receives `options.extra`.
+Leaving it unset preserves the original response shape.
+
 ## License
 
 MIT — see [`LICENCE`](LICENCE).

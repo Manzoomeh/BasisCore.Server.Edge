@@ -49,6 +49,31 @@ class TcpListener(IListener):
         else:
             self.__endpoint = Endpoint(endpoint_value)
         self.__server: asyncio.Server = None
+        self.shutdown_timeout = None
+        self.__active: set[asyncio.Task] = set()
+
+    @property
+    def listen_port(self) -> int:
+        return self.__endpoint.port
+
+    @property
+    def is_ready(self) -> bool:
+        return self.__server is not None and self.__server.is_serving()
+
+    async def drain_async(self):
+        server = self.__server
+        if server is not None:
+            server.close()
+            try:
+                # Transport closure alone does not guarantee handler completion.
+                if self.__active:
+                    await asyncio.wait(self.__active)
+                await server.wait_closed()
+            except asyncio.CancelledError:
+                for task in self.__active:
+                    task.cancel()
+                server.abort_clients()
+                raise
 
     def initialize_task(self):
         """Schedule the server task on the event loop."""
@@ -68,7 +93,12 @@ class TcpListener(IListener):
                 f'TCP Endpoint server started at {addr[0]}:{addr[1]}')
 
         async with self.__server:
-            await self.__server.serve_forever()
+            if self.shutdown_timeout is None:
+                await self.__server.serve_forever()
+            else:
+                # start_server already accepts connections. Cancelling serve_forever
+                # can close active clients on newer Python patch releases.
+                await self.__server.wait_closed()
 
     async def __handle_connection_async(
         self,
@@ -76,6 +106,10 @@ class TcpListener(IListener):
         writer: asyncio.StreamWriter
     ):
         """Handle an incoming TCP connection and dispatch the message."""
+        if self.shutdown_timeout is not None:
+            task = asyncio.current_task()
+            self.__active.add(task)
+            task.add_done_callback(self.__active.discard)
         try:
             message = await TcpMessage.read_from_stream_async(reader, writer)
             if message:
@@ -88,7 +122,11 @@ class TcpListener(IListener):
                 if writer.can_write_eof():
                     writer.write_eof()
                 await writer.drain()
+            except Exception:
+                pass
+            finally:
                 writer.close()
+            try:
                 await writer.wait_closed()
             except Exception:
                 pass  # Best effort cleanup

@@ -71,6 +71,10 @@ class RabbitListener(RabbitConnection[T], IListener):
         # Dispatch to message handler
         await self._message_handler.on_message_receive_async(rabbit_message)
 
+    @property
+    def is_ready(self) -> bool:
+        return self.is_connected
+
     def initialize_task(self) -> asyncio.Future:
         """Initialize listener task on event loop."""
         return self._event_loop.create_task(self.listening_async())

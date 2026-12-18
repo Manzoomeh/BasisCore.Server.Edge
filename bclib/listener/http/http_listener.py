@@ -178,6 +178,7 @@ class HttpListener(IListener):
         self.__ws_manager = ws_manager
         self.__event_loop = event_loop
         self.__runner: 'Optional[web.AppRunner]' = None
+        self.shutdown_timeout = 60.0  # aiohttp default
 
         # Normalize options to dict format
         if isinstance(options, str):
@@ -200,6 +201,18 @@ class HttpListener(IListener):
         else:
             # String format: "localhost:8080"
             self.__endpoint = Endpoint(endpoint_value)
+
+    @property
+    def listen_port(self) -> int:
+        return self.__endpoint.port
+
+    @property
+    def is_ready(self) -> bool:
+        return self.__runner is not None and bool(self.__runner.addresses)
+
+    async def drain_async(self):
+        # AppRunner stops accepting connections before draining HTTP handlers.
+        await self.close_async()
 
     def initialize_task(self):
         """Initialize HTTP server task in event loop
@@ -279,7 +292,7 @@ class HttpListener(IListener):
 
         # Signals belong to the dispatcher (Dispatcher.listening), which closes
         # this listener through close_async() during its graceful shutdown.
-        runner = web.AppRunner(app, handle_signals=False)
+        runner = web.AppRunner(app, handle_signals=False, shutdown_timeout=self.shutdown_timeout)
         await runner.setup()
         self.__runner = runner
         site = web.TCPSite(runner, self.__endpoint.host,
